@@ -27,6 +27,7 @@
 - Full payment history per member (editable & deletable)
 - Discount support per transaction
 - Printable receipt with gym branding & logo
+- Deleting a member deducts only the current month's payments from revenue — previous months' revenue and reports stay unchanged
 
 ### 4. Check-in & Attendance
 - Phone or QR code check-in

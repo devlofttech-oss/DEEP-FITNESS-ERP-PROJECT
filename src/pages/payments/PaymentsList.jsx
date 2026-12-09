@@ -309,7 +309,12 @@ export default function PaymentsList() {
                       {payment.memberName?.charAt(0) || '?'}
                     </div>
                     <div>
-                      <div className="font-semibold text-on-surface">{payment.memberName || '—'}</div>
+                      <div className="font-semibold text-on-surface flex items-center gap-1.5">
+                        {payment.memberName || '—'}
+                        {payment.memberDeleted && (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">Deleted member</span>
+                        )}
+                      </div>
                       <div className="text-xs text-on-surface-variant">{payment.memberPhone}</div>
                     </div>
                   </div>
@@ -377,7 +382,17 @@ export default function PaymentsList() {
                               {payment.memberName?.charAt(0) || '?'}
                             </div>
                             <div>
-                              <div className="font-medium text-on-surface text-sm">{payment.memberName || '—'}</div>
+                              <div className="font-medium text-on-surface text-sm flex items-center gap-1.5">
+                                {payment.memberName || '—'}
+                                {payment.memberDeleted && (
+                                  <span
+                                    title="This member was deleted. The record is kept so past monthly revenue stays unchanged."
+                                    className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                                  >
+                                    Deleted member
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-xs text-on-surface-variant">{payment.memberPhone || ''}</div>
                             </div>
                           </div>

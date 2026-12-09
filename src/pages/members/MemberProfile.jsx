@@ -14,6 +14,7 @@ import { publishReceipt, openReceiptWhatsApp } from '../../utils/receiptShare';
 import { openReceipt } from '../../utils/receipt';
 import { BRAND_WORDMARK, BRAND_WORDMARK_ON_DARK } from '../../utils/brand';
 import { openWhatsApp } from '../../utils/whatsapp';
+import { splitPaymentsForMemberDeletion } from '../../utils/revenue';
 
 // ── Attendance Calendar ─────────────────────────────────────────────────────
 function AttendanceCalendar({ attendance }) {
@@ -131,6 +132,7 @@ export default function MemberProfile() {
 
   // ── Delete member confirm ──
   const [showDeleteMember, setShowDeleteMember] = useState(false);
+  const [deletingMember, setDeletingMember] = useState(false);
 
   // ── Freeze modal ──
   const [showFreezeModal, setShowFreezeModal] = useState(false);
@@ -282,19 +284,51 @@ export default function MemberProfile() {
 
   // ── Member handlers ──────────────────────────────────────────────────────
 
+  // Payments split by month, so the confirm dialog can state exactly how much
+  // comes off this month's revenue before anything is deleted.
+  const deletionImpact = useMemo(
+    () => splitPaymentsForMemberDeletion(payments),
+    [payments]
+  );
+
   const handleDeleteMember = async () => {
+    if (deletingMember) return;
+    setDeletingMember(true);
     try {
+      const { currentMonth, historical, currentMonthTotal } =
+        splitPaymentsForMemberDeletion(payments);
+      const deletedAt = new Date().toISOString();
+
       await deleteTenantDocument(gymId, 'members', id);
-      // cascade delete payments and attendance
+
       await Promise.all([
-        ...payments.map(p => deleteTenantDocument(gymId, 'payments', p.id)),
+        // This month's payments go away, so the current month's revenue drops
+        // by exactly what this member contributed to it.
+        ...currentMonth.map(p => deleteTenantDocument(gymId, 'payments', p.id)),
+        // Earlier months stay on the books: historical revenue and every
+        // closed monthly report must read the same after the deletion as
+        // before it. The records are only tagged as belonging to a member who
+        // no longer exists.
+        ...historical.map(p => updateTenantDocument(gymId, 'payments', p.id, {
+          memberDeleted: true,
+          memberDeletedAt: deletedAt,
+          memberName: p.memberName || member?.name || '',
+          memberPhone: p.memberPhone || member?.phone || '',
+        })),
         ...attendance.map(a => deleteTenantDocument(gymId, 'attendance', a.id)),
       ]);
-      toast.success('Member deleted.');
+
+      toast.success(
+        currentMonthTotal > 0
+          ? `Member deleted. ₹${currentMonthTotal.toLocaleString('en-IN')} removed from this month's revenue.`
+          : 'Member deleted.'
+      );
       navigate('/members');
     } catch (error) {
       console.error(error);
       toast.error('Failed to delete member.');
+    } finally {
+      setDeletingMember(false);
     }
   };
 
@@ -1096,8 +1130,17 @@ export default function MemberProfile() {
       {showDeleteMember && (
         <ConfirmModal
           title="Delete Member?"
-          message={`This will permanently delete ${member.name} along with all their payment and attendance records. This cannot be undone.`}
-          confirmLabel="Yes, Delete"
+          message={
+            `This will permanently delete ${member.name} and their attendance records. ` +
+            (deletionImpact.currentMonth.length > 0
+              ? `This month's payments are removed too, so ₹${deletionImpact.currentMonthTotal.toLocaleString('en-IN')} will be deducted from this month's revenue. `
+              : 'They have no payments this month, so this month’s revenue is unaffected. ') +
+            (deletionImpact.historical.length > 0
+              ? `Payments from previous months (${deletionImpact.historical.length}) are kept, so earlier monthly reports stay unchanged. `
+              : '') +
+            'This cannot be undone.'
+          }
+          confirmLabel={deletingMember ? 'Deleting…' : 'Yes, Delete'}
           onConfirm={handleDeleteMember}
           onCancel={() => setShowDeleteMember(false)}
         />
