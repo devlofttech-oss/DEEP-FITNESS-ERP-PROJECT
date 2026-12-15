@@ -1,13 +1,16 @@
 import { useState, useEffect } from 'react';
 import { useNavigate, useSearchParams, useParams, Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { getTenantDocument, getTenantCollection, createTenantDocument, updateTenantDocument } from '../../firebase/tenantDb';
+import { collection, doc } from 'firebase/firestore';
+import { db } from '../../firebase/config';
+import { getTenantDocument, getTenantCollection, createTenantDocument, setTenantDocument, updateTenantDocument } from '../../firebase/tenantDb';
 import toast from 'react-hot-toast';
 import PhotoUpload from '../../components/ui/PhotoUpload';
 import MemberQRModal from '../../components/ui/MemberQRModal';
 import { uploadMemberDocument } from '../../utils/imagekit';
 import { uploadMemberPhotoSafe } from '../../utils/photoStorage';
 import { planType } from '../../utils/compat';
+import { mapErpGoalToAppGoal, syncErpMemberToApp } from '../../utils/appSyncApi';
 
 const TYPE_LABELS = {
   'gym': 'Gym',
@@ -49,6 +52,8 @@ export default function AddMember() {
   const [docFile, setDocFile] = useState(null);
   const [docName, setDocName] = useState('');
   const [docUrl, setDocUrl] = useState('');
+  const [step, setStep] = useState(1);
+  const [showPassword, setShowPassword] = useState(false);
 
   // Deferred photo handling — the file is NOT uploaded to ImageKit until the member is
   // actually saved, so abandoning the form never leaves an orphaned image.
@@ -72,6 +77,9 @@ export default function AddMember() {
     name: searchParams.get('name') || '',
     phone: searchParams.get('phone') || '',
     email: searchParams.get('email') || '',
+    password: '',
+    heightCm: '',
+    weightKg: '',
     joinDate: today,
     birthday: '',
     planActiveFrom: today,
@@ -154,6 +162,8 @@ export default function AddMember() {
           name:             member.name || '',
           phone:            member.phone || '',
           email:            member.email || '',
+          heightCm:         member.heightCm ? String(member.heightCm) : '',
+          weightKg:         member.weightKg ? String(member.weightKg) : '',
           joinDate:         member.joinDate || today,
           birthday:         member.birthday || '',
           planActiveFrom:   member.planActiveFrom || today,
@@ -206,9 +216,48 @@ export default function AddMember() {
     }));
   };
 
+  const validateStep1 = () => {
+    if (!formData.name.trim()) { toast.error('Full name is required'); return false; }
+    if (!formData.phone.trim()) { toast.error('Phone number is required'); return false; }
+    const cleanedPhone = formData.phone.trim().replace(/[\s\-()]/g, '');
+    if (!/^(\+[1-9]\d{6,14}|0?\d{10})$/.test(cleanedPhone)) {
+      toast.error('Enter a valid 10-digit mobile number or +country format');
+      return false;
+    }
+    if (!isEdit) {
+      if (!formData.email.trim()) { toast.error('Email ID is required for Deep Fitness App login'); return false; }
+      if (!formData.password || formData.password.length < 6) {
+        toast.error('App password must be at least 6 characters');
+        return false;
+      }
+      const h = Number(formData.heightCm);
+      if (!Number.isFinite(h) || h < 80 || h > 250) {
+        toast.error('Height must be between 80 and 250 cm');
+        return false;
+      }
+      const w = Number(formData.weightKg);
+      if (!Number.isFinite(w) || w < 25 || w > 300) {
+        toast.error('Weight must be between 25 and 300 kg');
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const handleNextStep = () => {
+    if (validateStep1()) setStep(2);
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.phone) { toast.error('Phone number is required'); return; }
+    if (step === 1) {
+      handleNextStep();
+      return;
+    }
+    if (!validateStep1()) {
+      setStep(1);
+      return;
+    }
 
     const discountAmtSubmit = Math.min(basePlanFees, Math.max(0, Number(formData.discountAmount || 0)));
     const discountPctSubmit = basePlanFees > 0 ? +((discountAmtSubmit / basePlanFees) * 100).toFixed(1) : 0;
@@ -281,6 +330,8 @@ export default function AddMember() {
         ...(formData.healthNotes && { healthNotes: formData.healthNotes }),
         ...(formData.gender && { gender: formData.gender }),
         ...(formData.batch && { batch: formData.batch }),
+        ...(formData.heightCm && { heightCm: Number(formData.heightCm) }),
+        ...(formData.weightKg && { weightKg: Number(formData.weightKg) }),
       };
 
       let memberId = editId;
@@ -308,10 +359,38 @@ export default function AddMember() {
         }
         toast.success('Member updated!');
       } else {
-        const memberDoc = await createTenantDocument(gymId, 'members', memberData);
-        memberId = memberDoc.id;
+        // Pre-generate the ERP member document ID so both ERP and Deep Fitness App
+        // share the exact same ID for QR check-in.
+        const erpMemberDocId = doc(collection(db, 'gyms', gymId, 'members')).id;
+
+        // Mandatory: create the member login + profile in Deep Fitness App first
+        // so duplicate email/phone or validation errors surface before ERP save.
+        const appSync = await syncErpMemberToApp({
+          gymId,
+          erpMemberId: erpMemberDocId,
+          name: formData.name.trim(),
+          email: formData.email.trim(),
+          phone: formData.phone.trim(),
+          password: formData.password,
+          goal: mapErpGoalToAppGoal(formData.fitnessGoal),
+          heightCm: Number(formData.heightCm),
+          weight: Number(formData.weightKg),
+          preferredUnit: 'kg',
+          planLabel: formData.planName || null,
+          expiryDate: formData.expiryDate || null,
+          gender: formData.gender || null,
+          photoUrl: finalPhotoUrl || null,
+          emergencyContact: formData.emergencyContact || null,
+        });
+
+        await setTenantDocument(gymId, 'members', erpMemberDocId, {
+          ...memberData,
+          ...(appSync?.member?.id ? { appUid: appSync.member.id } : {}),
+          ...(appSync?.member?.memberNumber ? { appMemberNumber: appSync.member.memberNumber } : {}),
+        });
+        memberId = erpMemberDocId;
         await createTenantDocument(gymId, 'payments', {
-          memberId:      memberDoc.id,
+          memberId:      erpMemberDocId,
           memberName:    formData.name,
           memberPhone:   formData.phone,
           planName:      formData.planName,
@@ -325,7 +404,7 @@ export default function AddMember() {
           date:          new Date().toISOString(),
           status:        'Paid',
         });
-        toast.success('Member added & payment recorded!');
+        toast.success('Member added to ERP & Deep Fitness App!');
       }
 
       if (isEdit) {
@@ -336,7 +415,7 @@ export default function AddMember() {
       }
     } catch (error) {
       console.error(error);
-      toast.error(isEdit ? 'Failed to update member' : 'Failed to add member');
+      toast.error(error?.message || (isEdit ? 'Failed to update member' : 'Failed to add member'));
     } finally {
       setLoading(false);
     }
@@ -388,8 +467,39 @@ export default function AddMember() {
       </div>
 
       <div className="bg-surface-container-lowest p-card-padding rounded-2xl shadow-[0_10px_30px_rgba(207,196,255,0.15)]">
+        {/* Two-step progress indicator */}
+        <div className="flex items-center gap-3 mb-6 pb-4 border-b border-outline-variant/20">
+          <button
+            type="button"
+            onClick={() => setStep(1)}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold transition-colors ${
+              step === 1
+                ? 'bg-primary text-on-primary'
+                : 'bg-surface-container text-on-surface hover:bg-surface-container-high'
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center text-[11px] font-bold">1</span>
+            Member &amp; App Login
+          </button>
+          <span className="h-px flex-1 bg-outline-variant/30" />
+          <button
+            type="button"
+            onClick={() => { if (step === 2 || validateStep1()) setStep(2); }}
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-semibold transition-colors ${
+              step === 2
+                ? 'bg-primary text-on-primary'
+                : 'bg-surface-container text-on-surface-variant hover:bg-surface-container-high'
+            }`}
+          >
+            <span className="w-5 h-5 rounded-full bg-white/20 flex items-center justify-center text-[11px] font-bold">2</span>
+            Plan &amp; Payment
+          </button>
+        </div>
+
         <form onSubmit={handleSubmit} className="flex flex-col gap-6">
 
+          {step === 1 && (
+          <>
           {/* Personal Details */}
           <div>
             <h2 className="text-sm font-semibold uppercase tracking-wider text-on-surface-variant mb-4 flex items-center gap-2">
@@ -428,9 +538,74 @@ export default function AddMember() {
                   placeholder="e.g. 9876543210" className={inp} />
               </div>
               <div className="flex flex-col gap-2">
-                <label className="font-medium text-sm text-on-surface">Email (optional)</label>
-                <input type="email" name="email" value={formData.email} onChange={handleChange}
+                <label className="font-medium text-sm text-on-surface">
+                  Email {!isEdit && <span className="text-error">*</span>}
+                </label>
+                <input required={!isEdit} type="email" name="email" value={formData.email} onChange={handleChange}
                   placeholder="e.g. rahul@email.com" className={inp} />
+              </div>
+              {!isEdit && (
+                <div className="flex flex-col gap-2">
+                  <label className="font-medium text-sm text-on-surface">
+                    App Password <span className="text-error">*</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      required
+                      type={showPassword ? 'text' : 'password'}
+                      name="password"
+                      value={formData.password}
+                      onChange={handleChange}
+                      minLength={6}
+                      placeholder="Min 6 characters (for Deep Fitness App)"
+                      className={inp + ' pr-11'}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(v => !v)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    >
+                      <span className="material-symbols-outlined text-[18px]">
+                        {showPassword ? 'visibility_off' : 'visibility'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-col gap-2">
+                <label className="font-medium text-sm text-on-surface">
+                  Height (cm) {!isEdit && <span className="text-error">*</span>}
+                </label>
+                <input
+                  required={!isEdit}
+                  type="number"
+                  name="heightCm"
+                  value={formData.heightCm}
+                  onChange={handleChange}
+                  min={80}
+                  max={250}
+                  step="0.1"
+                  placeholder="e.g. 172"
+                  className={inp}
+                />
+              </div>
+              <div className="flex flex-col gap-2">
+                <label className="font-medium text-sm text-on-surface">
+                  Weight (kg) {!isEdit && <span className="text-error">*</span>}
+                </label>
+                <input
+                  required={!isEdit}
+                  type="number"
+                  name="weightKg"
+                  value={formData.weightKg}
+                  onChange={handleChange}
+                  min={25}
+                  max={300}
+                  step="0.1"
+                  placeholder="e.g. 70"
+                  className={inp}
+                />
               </div>
               <div className="flex flex-col gap-2">
                 <label className="font-medium text-sm text-on-surface">Date of Joining</label>
@@ -507,8 +682,25 @@ export default function AddMember() {
             </div>
           </div>
 
-          <div className="border-t border-outline-variant/20" />
+          <div className="border-t border-outline-variant/30 pt-6 flex justify-end gap-3">
+            <Link to={isEdit ? `/members/${editId}` : '/members'}
+              className="px-5 py-2.5 rounded-lg text-on-surface-variant font-medium hover:bg-surface-container transition-colors">
+              Cancel
+            </Link>
+            <button
+              type="button"
+              onClick={handleNextStep}
+              className="bg-primary text-on-primary px-6 py-2.5 rounded-lg font-medium hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-2"
+            >
+              Next: Plan &amp; Payment
+              <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
+            </button>
+          </div>
+          </>
+          )}
 
+          {step === 2 && (
+          <>
           {/* Plan & Payment */}
           <div>
             <h2 className="text-sm font-semibold uppercase tracking-wider text-on-surface-variant mb-4 flex items-center gap-2">
@@ -727,22 +919,34 @@ export default function AddMember() {
             </div>
           </div>
 
-          <div className="border-t border-outline-variant/30 pt-6 flex justify-end gap-3">
-            <Link to={isEdit ? `/members/${editId}` : '/members'}
-              className="px-5 py-2.5 rounded-lg text-on-surface-variant font-medium hover:bg-surface-container transition-colors">
-              Cancel
-            </Link>
-            <button type="submit" disabled={loading}
-              className="bg-primary text-on-primary px-6 py-2.5 rounded-lg font-medium hover:bg-primary/90 transition-colors shadow-sm disabled:opacity-70 flex items-center gap-2">
-              {loading ? (
-                <><span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span> Saving...</>
-              ) : isEdit ? (
-                <><span className="material-symbols-outlined text-[18px]">save</span> Save Changes</>
-              ) : (
-                <><span className="material-symbols-outlined text-[18px]">person_add</span> Add Member & Record Payment</>
-              )}
+          <div className="border-t border-outline-variant/30 pt-6 flex justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setStep(1)}
+              className="px-5 py-2.5 rounded-lg text-on-surface-variant font-medium hover:bg-surface-container transition-colors flex items-center gap-2"
+            >
+              <span className="material-symbols-outlined text-[18px]">arrow_back</span>
+              Back
             </button>
+            <div className="flex items-center gap-3">
+              <Link to={isEdit ? `/members/${editId}` : '/members'}
+                className="px-5 py-2.5 rounded-lg text-on-surface-variant font-medium hover:bg-surface-container transition-colors">
+                Cancel
+              </Link>
+              <button type="submit" disabled={loading}
+                className="bg-primary text-on-primary px-6 py-2.5 rounded-lg font-medium hover:bg-primary/90 transition-colors shadow-sm disabled:opacity-70 flex items-center gap-2">
+                {loading ? (
+                  <><span className="material-symbols-outlined animate-spin text-[18px]">progress_activity</span> Saving...</>
+                ) : isEdit ? (
+                  <><span className="material-symbols-outlined text-[18px]">save</span> Save Changes</>
+                ) : (
+                  <><span className="material-symbols-outlined text-[18px]">person_add</span> Add Member &amp; Create App Login</>
+                )}
+              </button>
+            </div>
           </div>
+          </>
+          )}
         </form>
       </div>
     </div>
