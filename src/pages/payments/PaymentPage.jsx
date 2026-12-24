@@ -3,6 +3,7 @@ import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import { getTenantCollection, createTenantDocument, updateTenantDocument } from '../../firebase/tenantDb';
 import { useAuth } from '../../context/AuthContext';
 import toast from 'react-hot-toast';
+import { syncMemberUpdateToApp } from '../../utils/appSyncApi';
 
 const TYPE_LABELS = {
   'gym': 'Gym',
@@ -268,6 +269,8 @@ export default function PaymentPage() {
       });
 
       toast.success('Payment recorded!');
+      // The renewal's plan, expiry and status go to the Deep Fitness App.
+      await syncMemberUpdateToApp(gymId, { id: formData.memberId });
       navigate(`/members/${formData.memberId}`);
     } catch (error) {
       console.error(error);

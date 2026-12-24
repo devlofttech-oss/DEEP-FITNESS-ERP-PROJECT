@@ -16,6 +16,7 @@ import { getTenantCollection, updateTenantDocument } from '../../firebase/tenant
 import AvatarUpload from '../../components/ui/AvatarUpload';
 import { Link, useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
+import { syncMemberUpdateToApp } from '../../utils/appSyncApi';
 import SendWhatsAppModal from '../../components/messaging/SendWhatsAppModal';
 import WhatsAppLinkModal from '../../components/messaging/WhatsAppLinkModal';
 
@@ -37,6 +38,7 @@ export default function MemberList() {
       setMembers(prev => prev.map(m => (m.id === memberId ? { ...m, photoUrl: url } : m)));
       setAbsentees(prev => prev.map(m => (m.id === memberId ? { ...m, photoUrl: url } : m)));
       toast.success('Photo updated!');
+      syncMemberUpdateToApp(gymId, { id: memberId });
     } catch (err) {
       console.error('Could not save member photo:', err);
       toast.error('Photo uploaded but could not be saved. Please try again.', { duration: 6000 });

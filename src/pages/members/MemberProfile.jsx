@@ -15,6 +15,7 @@ import { openReceipt } from '../../utils/receipt';
 import { BRAND_WORDMARK, BRAND_WORDMARK_ON_DARK } from '../../utils/brand';
 import { openWhatsApp } from '../../utils/whatsapp';
 import { splitPaymentsForMemberDeletion } from '../../utils/revenue';
+import { deleteMemberInApp, syncMemberUpdateToApp } from '../../utils/appSyncApi';
 
 // ── Attendance Calendar ─────────────────────────────────────────────────────
 function AttendanceCalendar({ attendance }) {
@@ -258,6 +259,19 @@ export default function MemberProfile() {
     if (id) fetchData();
   }, [id, gymId, gymData]);
 
+  // ── Deep Fitness App sync ────────────────────────────────────────────────
+  // Edits sync on save; this is the retry for when the app was unreachable.
+  const [resyncing, setResyncing] = useState(false);
+  const handleResyncToApp = async () => {
+    if (resyncing) return;
+    setResyncing(true);
+    try {
+      await syncMemberUpdateToApp(gymId, { id }, { announce: true });
+    } finally {
+      setResyncing(false);
+    }
+  };
+
   // ── Freeze / Unfreeze ────────────────────────────────────────────────────
   const handleFreeze = async () => {
     if (!freezeDate) { toast.error('Select a resume date'); return; }
@@ -269,6 +283,7 @@ export default function MemberProfile() {
       setShowFreezeModal(false);
       setFreezeDate('');
       toast.success('Membership frozen');
+      syncMemberUpdateToApp(gymId, { ...member, ...updates, id });
     } catch { toast.error('Failed to freeze membership'); }
     finally { setFreezing(false); }
   };
@@ -279,6 +294,7 @@ export default function MemberProfile() {
       await updateTenantDocument(gymId, 'members', id, updates);
       setMember(prev => ({ ...prev, ...updates }));
       toast.success('Membership resumed');
+      syncMemberUpdateToApp(gymId, { ...member, ...updates, id });
     } catch { toast.error('Failed to unfreeze'); }
   };
 
@@ -298,6 +314,18 @@ export default function MemberProfile() {
       const { currentMonth, historical, currentMonthTotal } =
         splitPaymentsForMemberDeletion(payments);
       const deletedAt = new Date().toISOString();
+
+      // The app account goes first: if it cannot be removed, nothing is
+      // deleted here, so there is never an app login without an ERP member.
+      try {
+        await deleteMemberInApp(gymId, { ...member, id });
+      } catch (err) {
+        toast.error(
+          `Member not deleted: the Deep Fitness App account could not be removed (${err?.message || 'unknown error'}).`,
+          { duration: 8000 },
+        );
+        return;
+      }
 
       await deleteTenantDocument(gymId, 'members', id);
 
@@ -550,11 +578,13 @@ export default function MemberProfile() {
                 await updateTenantDocument(gymId, 'members', id, { photoUrl: url });
                 setMember(prev => ({ ...prev, photoUrl: url }));
                 toast.success('Photo updated!');
+                syncMemberUpdateToApp(gymId, { ...member, id, photoUrl: url });
               }}
               onDelete={async () => {
                 await updateTenantDocument(gymId, 'members', id, { photoUrl: null });
                 setMember(prev => ({ ...prev, photoUrl: null }));
                 toast.success('Photo removed!');
+                syncMemberUpdateToApp(gymId, { ...member, id, photoUrl: null }, { clearPhoto: true });
               }}
             />
           </div>
@@ -610,6 +640,15 @@ export default function MemberProfile() {
             <span className="material-symbols-outlined text-[16px]">edit</span>
             Edit
           </Link>
+          <button
+            onClick={handleResyncToApp}
+            disabled={resyncing}
+            title="Send this member's current details to the Deep Fitness App"
+            className="flex-1 md:flex-none bg-surface-container border border-outline-variant/30 text-on-surface px-4 py-2 rounded-lg font-medium hover:bg-surface-container-high transition-colors shadow-sm flex items-center justify-center gap-1.5 text-sm disabled:opacity-60"
+          >
+            <span className={`material-symbols-outlined text-[16px] ${resyncing ? 'animate-spin' : ''}`}>sync</span>
+            Re-sync to app
+          </button>
           {isFrozen ? (
             <button onClick={handleUnfreeze} className="flex-1 md:flex-none bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium transition-colors shadow-sm flex items-center justify-center gap-1.5 text-sm">
               <span className="material-symbols-outlined text-[16px]">play_circle</span>
@@ -1131,7 +1170,8 @@ export default function MemberProfile() {
         <ConfirmModal
           title="Delete Member?"
           message={
-            `This will permanently delete ${member.name} and their attendance records. ` +
+            `This will permanently delete ${member.name} and their attendance records, ` +
+            'and remove their Deep Fitness App login and app data. ' +
             (deletionImpact.currentMonth.length > 0
               ? `This month's payments are removed too, so ₹${deletionImpact.currentMonthTotal.toLocaleString('en-IN')} will be deducted from this month's revenue. `
               : 'They have no payments this month, so this month’s revenue is unaffected. ') +

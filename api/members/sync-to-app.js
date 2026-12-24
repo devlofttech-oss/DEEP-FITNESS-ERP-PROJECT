@@ -1,9 +1,13 @@
 /* global process */
 // POST /api/members/sync-to-app
 //
-// Bridges ERP member creation to the Deep Fitness App Cloud Function
-// (`syncErpMember`), so every member created in the ERP also gets a
-// Firebase Auth login + Firestore profile in `deepfitess-app`.
+// Bridges ERP member changes to the Deep Fitness App Cloud Function
+// (`syncErpMember`). The ERP is where gym members are managed; the app's
+// admin panel only views them. `action` (default "create"):
+//   - create: the member gets a Firebase Auth login + Firestore profile.
+//   - update: an ERP edit (profile, plan, expiry, status, password) is
+//             applied to the app member. Blank fields are left alone.
+//   - delete: the app login and the member's app data are removed.
 //
 // Auth: "Authorization: Bearer <firebase-id-token>". The caller must be a
 // superadmin or an admin of the target `gymId`.
@@ -31,6 +35,10 @@ export default async function handler(req, res) {
 
   const body = typeof req.body === 'string' ? safeJson(req.body) : req.body || {};
   const { gymId } = body;
+  const action = body.action || 'create';
+  if (!['create', 'update', 'delete'].includes(action)) {
+    return res.status(400).json({ error: 'Unknown action' });
+  }
   if (!gymId) {
     return res.status(400).json({ error: 'gymId is required' });
   }
@@ -53,7 +61,7 @@ export default async function handler(req, res) {
       : [];
   const isSuper = caller.role === 'superadmin';
   if (!isSuper && !(caller.role === 'admin' && callerGyms.includes(gymId))) {
-    return res.status(403).json({ error: 'Only a gym admin can create app members' });
+    return res.status(403).json({ error: 'Only a gym admin can manage app members' });
   }
 
   const syncUrl = process.env.DEEPFITNESS_SYNC_URL;
@@ -64,6 +72,40 @@ export default async function handler(req, res) {
     });
   }
 
+  const actor = { actorId: uid, actorName: caller.name || 'Deep Fitness Admin' };
+  const payload =
+    action === 'create'
+      ? null
+      : action === 'delete'
+        ? {
+            action,
+            ...actor,
+            appUid: body.appUid || null,
+            erpMemberId: body.erpMemberId || null,
+            email: body.email || null,
+            erpGymId: gymId,
+          }
+        : {
+            action,
+            ...actor,
+            appUid: body.appUid || null,
+            erpMemberId: body.erpMemberId || null,
+            previousEmail: body.previousEmail || null,
+            erpGymId: gymId,
+            name: body.name,
+            email: body.email,
+            phone: body.phone,
+            password: body.password,
+            photoUrl: body.photoUrl,
+            planLabel: body.planLabel,
+            expiryDate: body.expiryDate,
+            status: body.status,
+            gender: body.gender,
+            goal: body.goal,
+            heightCm: body.heightCm,
+            emergencyContact: body.emergencyContact,
+          };
+
   try {
     const upstream = await fetch(syncUrl, {
       method: 'POST',
@@ -71,7 +113,7 @@ export default async function handler(req, res) {
         'Content-Type': 'application/json',
         'x-erp-sync-secret': syncSecret,
       },
-      body: JSON.stringify({
+      body: JSON.stringify(payload ?? {
         actorId: uid,
         actorName: caller.name || 'Deep Fitness Admin',
         name: body.name,
@@ -95,7 +137,11 @@ export default async function handler(req, res) {
     const data = await upstream.json().catch(() => ({}));
     if (!upstream.ok) {
       return res.status(upstream.status).json({
-        error: data.error || 'Could not create member in Deep Fitness App.',
+        error:
+          data.error ||
+          (action === 'create'
+            ? 'Could not create member in Deep Fitness App.'
+            : `Could not ${action} member in Deep Fitness App.`),
         code: data.code,
       });
     }

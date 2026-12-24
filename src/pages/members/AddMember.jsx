@@ -10,7 +10,7 @@ import MemberQRModal from '../../components/ui/MemberQRModal';
 import { uploadMemberDocument } from '../../utils/imagekit';
 import { uploadMemberPhotoSafe } from '../../utils/photoStorage';
 import { planType } from '../../utils/compat';
-import { mapErpGoalToAppGoal, syncErpMemberToApp } from '../../utils/appSyncApi';
+import { mapErpGoalToAppGoal, syncErpMemberToApp, syncMemberUpdateToApp } from '../../utils/appSyncApi';
 
 const TYPE_LABELS = {
   'gym': 'Gym',
@@ -54,6 +54,8 @@ export default function AddMember() {
   const [docUrl, setDocUrl] = useState('');
   const [step, setStep] = useState(1);
   const [showPassword, setShowPassword] = useState(false);
+  // Email as loaded, so the app can find the member when the email changes.
+  const [originalEmail, setOriginalEmail] = useState('');
 
   // Deferred photo handling — the file is NOT uploaded to ImageKit until the member is
   // actually saved, so abandoning the form never leaves an orphaned image.
@@ -157,6 +159,7 @@ export default function AddMember() {
         setDocUrl(member.documentUrl || '');
         setDocName(member.documentName || '');
         setExistingCredit(Number(member.paidFees || 0));
+        setOriginalEmail(member.email || '');
         setFormData(prev => ({
           ...prev,
           name:             member.name || '',
@@ -222,6 +225,10 @@ export default function AddMember() {
     const cleanedPhone = formData.phone.trim().replace(/[\s\-()]/g, '');
     if (!/^(\+[1-9]\d{6,14}|0?\d{10})$/.test(cleanedPhone)) {
       toast.error('Enter a valid 10-digit mobile number or +country format');
+      return false;
+    }
+    if (isEdit && formData.password && formData.password.length < 6) {
+      toast.error('New app password must be at least 6 characters');
       return false;
     }
     if (!isEdit) {
@@ -358,6 +365,13 @@ export default function AddMember() {
           });
         }
         toast.success('Member updated!');
+        // Keep the Deep Fitness App in step: read the member back as saved
+        // and send it, with the new app password if one was entered.
+        await syncMemberUpdateToApp(gymId, { id: editId }, {
+          password: formData.password || undefined,
+          previousEmail: originalEmail,
+          announce: true,
+        });
       } else {
         // Pre-generate the ERP member document ID so both ERP and Deep Fitness App
         // share the exact same ID for QR check-in.
@@ -544,35 +558,38 @@ export default function AddMember() {
                 <input required={!isEdit} type="email" name="email" value={formData.email} onChange={handleChange}
                   placeholder="e.g. rahul@email.com" className={inp} />
               </div>
-              {!isEdit && (
-                <div className="flex flex-col gap-2">
-                  <label className="font-medium text-sm text-on-surface">
-                    App Password <span className="text-error">*</span>
-                  </label>
-                  <div className="relative">
-                    <input
-                      required
-                      type={showPassword ? 'text' : 'password'}
-                      name="password"
-                      value={formData.password}
-                      onChange={handleChange}
-                      minLength={6}
-                      placeholder="Min 6 characters (for Deep Fitness App)"
-                      className={inp + ' pr-11'}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(v => !v)}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface"
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    >
-                      <span className="material-symbols-outlined text-[18px]">
-                        {showPassword ? 'visibility_off' : 'visibility'}
-                      </span>
-                    </button>
-                  </div>
+              <div className="flex flex-col gap-2">
+                <label className="font-medium text-sm text-on-surface">
+                  {isEdit
+                    ? <>Reset App Password <span className="text-on-surface-variant font-normal">(optional)</span></>
+                    : <>App Password <span className="text-error">*</span></>}
+                </label>
+                <div className="relative">
+                  <input
+                    required={!isEdit}
+                    type={showPassword ? 'text' : 'password'}
+                    name="password"
+                    value={formData.password}
+                    onChange={handleChange}
+                    minLength={6}
+                    autoComplete="new-password"
+                    placeholder={isEdit
+                      ? 'Leave blank to keep the current app password'
+                      : 'Min 6 characters (for Deep Fitness App)'}
+                    className={inp + ' pr-11'}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(v => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-on-surface-variant hover:text-on-surface"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    <span className="material-symbols-outlined text-[18px]">
+                      {showPassword ? 'visibility_off' : 'visibility'}
+                    </span>
+                  </button>
                 </div>
-              )}
+              </div>
               <div className="flex flex-col gap-2">
                 <label className="font-medium text-sm text-on-surface">
                   Height (cm) {!isEdit && <span className="text-error">*</span>}

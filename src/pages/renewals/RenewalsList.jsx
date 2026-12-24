@@ -5,6 +5,7 @@ import { getTenantCollection, updateTenantDocument } from '../../firebase/tenant
 import SendWhatsAppModal from '../../components/messaging/SendWhatsAppModal';
 import toast from 'react-hot-toast';
 import { unfreezePatch } from '../../utils/membership';
+import { syncMemberUpdateToApp } from '../../utils/appSyncApi';
 
 function daysUntil(dateStr) {
   if (!dateStr) return null;
@@ -58,12 +59,14 @@ export default function RenewalsList() {
     if (!freezeModal || !freezeDate) { toast.error('Select a resume date'); return; }
     setFreezing(true);
     try {
-      await updateTenantDocument(gymId, 'members', freezeModal.id, {
+      const updates = {
         status: 'Frozen',
         frozenOn: new Date().toISOString().split('T')[0],
         resumeDate: freezeDate,
-      });
+      };
+      await updateTenantDocument(gymId, 'members', freezeModal.id, updates);
       toast.success(`${freezeModal.name}'s membership frozen until ${freezeDate}`);
+      syncMemberUpdateToApp(gymId, { ...freezeModal, ...updates });
       setFreezeModal(null);
       setFreezeDate('');
       fetchMembers();
@@ -73,8 +76,10 @@ export default function RenewalsList() {
 
   const handleUnfreeze = async (member) => {
     try {
-      await updateTenantDocument(gymId, 'members', member.id, unfreezePatch(member));
+      const updates = unfreezePatch(member);
+      await updateTenantDocument(gymId, 'members', member.id, updates);
       toast.success(`${member.name}'s membership resumed`);
+      syncMemberUpdateToApp(gymId, { ...member, ...updates });
       fetchMembers();
     } catch { toast.error('Failed to unfreeze membership'); }
   };
