@@ -200,7 +200,14 @@ export default function AddMember() {
   }, [formData.planActiveFrom, formData.durationDays, formData.durationMonths]);
 
   const handleChange = (e) => {
-    setFormData(prev => ({ ...prev, [e.target.name]: e.target.value }));
+    const { name, value } = e.target;
+    setFormData(prev => ({
+      ...prev,
+      [name]: value,
+      // Auto-fill Plan Active From from Date of Joining when adding a new member
+      // (still editable in Step 2, and kept separate when editing/renewing).
+      ...(!isEdit && name === 'joinDate' && value ? { planActiveFrom: value } : {}),
+    }));
   };
 
   const handlePlanChange = (e) => {
@@ -391,6 +398,7 @@ export default function AddMember() {
           weight: Number(formData.weightKg),
           preferredUnit: 'kg',
           planLabel: formData.planName || null,
+          joinDate: formData.joinDate || null,
           expiryDate: formData.expiryDate || null,
           gender: formData.gender || null,
           photoUrl: finalPhotoUrl || null,

@@ -92,6 +92,7 @@ function appFieldsFromMember(member) {
     phone: (member.phone || '').trim(),
     photoUrl: member.photoUrl || '',
     planLabel: member.planName || null,
+    joinDate: member.joinDate || '',
     expiryDate: member.expiryDate || '',
     status: member.status || '',
     gender: member.gender || null,
