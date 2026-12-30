@@ -54,8 +54,9 @@ export default function AddMember() {
   const [docUrl, setDocUrl] = useState('');
   const [step, setStep] = useState(1);
   const [showPassword, setShowPassword] = useState(false);
-  // Email as loaded, so the app can find the member when the email changes.
+  // Email & status as loaded, so edits keep existing status and the app can find the member if email changes.
   const [originalEmail, setOriginalEmail] = useState('');
+  const [originalStatus, setOriginalStatus] = useState('Active');
 
   // Deferred photo handling — the file is NOT uploaded to ImageKit until the member is
   // actually saved, so abandoning the form never leaves an orphaned image.
@@ -160,6 +161,7 @@ export default function AddMember() {
         setDocName(member.documentName || '');
         setExistingCredit(Number(member.paidFees || 0));
         setOriginalEmail(member.email || '');
+        setOriginalStatus(member.status || 'Active');
         setFormData(prev => ({
           ...prev,
           name:             member.name || '',
@@ -169,7 +171,7 @@ export default function AddMember() {
           weightKg:         member.weightKg ? String(member.weightKg) : '',
           joinDate:         member.joinDate || today,
           birthday:         member.birthday || '',
-          planActiveFrom:   member.planActiveFrom || today,
+          planActiveFrom:   member.planActiveFrom || member.joinDate || today,
           planName:         member.planName || '',
           expiryDate:       member.expiryDate || today,
           emergencyContact: member.emergencyContact || '',
@@ -184,30 +186,31 @@ export default function AddMember() {
       .finally(() => setLoadingMember(false));
   }, [isEdit, editId, gymId]);
 
-  // Recalculate expiry when start date or plan duration changes
-  useEffect(() => {
-    if (formData.durationMonths) {
-      setFormData(prev => ({
-        ...prev,
-        expiryDate: addMonths(prev.planActiveFrom, prev.durationMonths),
-      }));
-    } else {
-      setFormData(prev => ({
-        ...prev,
-        expiryDate: addDays(prev.planActiveFrom, prev.durationDays),
-      }));
-    }
-  }, [formData.planActiveFrom, formData.durationDays, formData.durationMonths]);
+  const calcExpiry = (startDate, durationMonths, durationDays) => {
+    if (!startDate || !/^\d{4}-\d{2}-\d{2}$/.test(startDate)) return '';
+    return durationMonths
+      ? addMonths(startDate, durationMonths)
+      : addDays(startDate, durationDays);
+  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: value,
+    setFormData(prev => {
+      const next = { ...prev, [name]: value };
       // Auto-fill Plan Active From from Date of Joining when adding a new member
       // (still editable in Step 2, and kept separate when editing/renewing).
-      ...(!isEdit && name === 'joinDate' && value ? { planActiveFrom: value } : {}),
-    }));
+      if (!isEdit && name === 'joinDate' && value) {
+        next.planActiveFrom = value;
+        const exp = calcExpiry(value, prev.durationMonths, prev.durationDays);
+        if (exp) next.expiryDate = exp;
+      } else if (name === 'planActiveFrom' && value) {
+        const matchedPlan = isEdit ? plans.find(p => p.name === prev.planName) : null;
+        const months = matchedPlan?.durationMonths || prev.durationMonths;
+        const exp = calcExpiry(value, months, prev.durationDays);
+        if (exp) next.expiryDate = exp;
+      }
+      return next;
+    });
   };
 
   const handlePlanChange = (e) => {
@@ -216,13 +219,14 @@ export default function AddMember() {
     const months = plan.durationMonths || 1;
     setFormData(prev => ({
       ...prev,
-      planName:      plan.name,
-      durationDays:  months * 30,
+      planName:       plan.name,
+      durationDays:   months * 30,
       durationMonths: months,
-      totalFees:     plan.price || 0,
+      totalFees:      plan.price || 0,
       discountPercent: '',
       discountAmount: '',
-      paidNow:       '',
+      paidNow:        '',
+      expiryDate:     calcExpiry(prev.planActiveFrom, months, months * 30) || prev.expiryDate,
     }));
   };
 
@@ -329,7 +333,7 @@ export default function AddMember() {
         planName:         formData.planName,
         planActiveFrom:   formData.planActiveFrom,
         expiryDate:       formData.expiryDate,
-        status:           'Active',
+        status:           isEdit ? (originalStatus || 'Active') : 'Active',
         totalFees,
         paidFees:         newPaidFees,
         balanceFees:      balance,
